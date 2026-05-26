@@ -183,6 +183,7 @@ class ExchangeAgent(FinancialAgent):
         log_orders: bool = False,
         use_metric_tracker: bool = True,
         opening_prices: dict[str, int] | None = None,
+        stp_mode: str = "cancel_newest",
     ) -> None:
         super().__init__(id, name, type, random_state)
 
@@ -224,7 +225,7 @@ class ExchangeAgent(FinancialAgent):
 
         # Create an order book for each symbol.
         self.order_books: dict[str, OrderBook] = {
-            symbol: OrderBook(self, symbol) for symbol in symbols
+            symbol: OrderBook(self, symbol, stp_mode=stp_mode) for symbol in symbols
         }
 
         if use_metric_tracker:

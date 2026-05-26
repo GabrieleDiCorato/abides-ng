@@ -13,8 +13,12 @@ reference.
 ## [0.1.0] - Unreleased
 
 ### Added
+- **Self-trade prevention (STP)** in the matching engine: `ExchangeConfig.self_trade_prevention`
+  accepts `"cancel_newest"` (default, FIX CN — rejects the incoming order),
+  `"cancel_oldest"` (FIX CO — cancels the resting self-order and continues matching),
+  or `"none"` (STP disabled). Incoming agents receive `OrderRejectedMsg(reason=SELF_TRADE)`;
+  cancelled resting agents receive `OrderCancelledMsg`. Applies to both limit and market orders.
 - **`SimulationConfig.to_builder()`** and **`SimulationBuilder.from_config(config)`**
-  let you round-trip an existing config back to a builder for incremental
   modification, then re-compile.
 - **`SimulationBuilder.to_dict()`** serialises the builder's current state to a
   plain dict for inspection or snapshot comparison.

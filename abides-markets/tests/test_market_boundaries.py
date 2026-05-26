@@ -590,3 +590,188 @@ class TestOrderAtExactClose:
 
         closed_msgs = [msg for _, msg in ex._sent if isinstance(msg, MarketClosedMsg)]
         assert len(closed_msgs) == 1
+
+
+# ===================================================================
+# Self-trade prevention
+# ===================================================================
+
+from abides_markets.messages.orderbook import (  # noqa: E402
+    OrderCancelledMsg,
+    OrderExecutedMsg,
+    OrderRejectedMsg,
+    RejectReason,
+)
+
+
+class TestSelfTradePrevention:
+    """Verify STP modes in OrderBook.execute_order()."""
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _exchange(self, stp_mode: str) -> ExchangeAgent:
+        return _make_exchange(stp_mode=stp_mode)
+
+    def _resting_ask(
+        self, ex: ExchangeAgent, agent_id: int, price: int, qty: int
+    ) -> LimitOrder:
+        """Place a resting ask, then clear the acceptance noise from _sent."""
+        order = LimitOrder(
+            agent_id=agent_id,
+            time_placed=ex.current_time,
+            symbol=SYMBOL,
+            quantity=qty,
+            side=Side.ASK,
+            limit_price=price,
+        )
+        ex.order_books[SYMBOL].handle_limit_order(order)
+        ex._sent.clear()  # type: ignore[attr-defined]
+        return order
+
+    def _resting_bid(
+        self, ex: ExchangeAgent, agent_id: int, price: int, qty: int
+    ) -> LimitOrder:
+        order = LimitOrder(
+            agent_id=agent_id,
+            time_placed=ex.current_time,
+            symbol=SYMBOL,
+            quantity=qty,
+            side=Side.BID,
+            limit_price=price,
+        )
+        ex.order_books[SYMBOL].handle_limit_order(order)
+        ex._sent.clear()  # type: ignore[attr-defined]
+        return order
+
+    def _incoming_bid(
+        self, ex: ExchangeAgent, agent_id: int, price: int, qty: int
+    ) -> None:
+        order = LimitOrder(
+            agent_id=agent_id,
+            time_placed=ex.current_time,
+            symbol=SYMBOL,
+            quantity=qty,
+            side=Side.BID,
+            limit_price=price,
+        )
+        ex.order_books[SYMBOL].handle_limit_order(order)
+
+    def _incoming_market_bid(self, ex: ExchangeAgent, agent_id: int, qty: int) -> None:
+        order = MarketOrder(
+            agent_id=agent_id,
+            time_placed=ex.current_time,
+            symbol=SYMBOL,
+            quantity=qty,
+            side=Side.BID,
+        )
+        ex.order_books[SYMBOL].handle_market_order(order)
+
+    # ------------------------------------------------------------------
+    # Tests
+    # ------------------------------------------------------------------
+
+    def test_cancel_newest_rejects_incoming_keeps_resting(self):
+        """cancel_newest: incoming bid rejected; resting ask survives untouched."""
+        ex = self._exchange("cancel_newest")
+        self._resting_ask(ex, agent_id=1, price=10_000, qty=100)
+
+        self._incoming_bid(ex, agent_id=1, price=10_000, qty=100)
+
+        rejections = [msg for _, msg in ex._sent if isinstance(msg, OrderRejectedMsg)]
+        assert len(rejections) == 1
+        assert rejections[0].reason == RejectReason.SELF_TRADE
+
+        # Resting ask must still be in the book
+        book = ex.order_books[SYMBOL]
+        assert book.asks, "resting ask should remain after cancel_newest"
+        assert book.asks[0].total_quantity == 100
+
+        # No fills should have occurred
+        fills = [msg for _, msg in ex._sent if isinstance(msg, OrderExecutedMsg)]
+        assert len(fills) == 0
+
+    def test_cancel_oldest_removes_resting_incoming_enters_book(self):
+        """cancel_oldest: resting self-ask cancelled; incoming bid rests (no external liquidity)."""
+        ex = self._exchange("cancel_oldest")
+        self._resting_ask(ex, agent_id=1, price=10_000, qty=100)
+
+        self._incoming_bid(ex, agent_id=1, price=10_000, qty=100)
+
+        cancels = [msg for _, msg in ex._sent if isinstance(msg, OrderCancelledMsg)]
+        assert len(cancels) >= 1
+
+        # Incoming bid should now rest on the bid side
+        book = ex.order_books[SYMBOL]
+        assert (
+            book.bids
+        ), "incoming bid should enter book after cancel_oldest removes only ask"
+        assert book.asks == [], "ask side should be empty"
+
+    def test_none_mode_allows_self_trade(self):
+        """none: self-trade executes normally — both sides get OrderExecutedMsg."""
+        ex = self._exchange("none")
+        self._resting_ask(ex, agent_id=1, price=10_000, qty=100)
+
+        self._incoming_bid(ex, agent_id=1, price=10_000, qty=100)
+
+        fills = [msg for _, msg in ex._sent if isinstance(msg, OrderExecutedMsg)]
+        assert len(fills) == 2
+        rejections = [msg for _, msg in ex._sent if isinstance(msg, OrderRejectedMsg)]
+        assert len(rejections) == 0
+
+    def test_cancel_newest_after_partial_external_fill(self):
+        """cancel_newest with mixed book: external orders fill first, then STP fires on own."""
+        ex = self._exchange("cancel_newest")
+        # Agent 2 rests 50 shares at 10_000 (first in FIFO queue)
+        self._resting_ask(ex, agent_id=2, price=10_000, qty=50)
+        # Agent 1 rests 100 shares at 10_000 (behind agent 2 in queue)
+        self._resting_ask(ex, agent_id=1, price=10_000, qty=100)
+
+        # Agent 1 submits a 150-share bid — fills agent 2's 50, then hits own 100
+        self._incoming_bid(ex, agent_id=1, price=10_000, qty=150)
+
+        fills = [msg for _, msg in ex._sent if isinstance(msg, OrderExecutedMsg)]
+        assert len(fills) >= 1, "partial external fill should have executed"
+
+        rejections = [msg for _, msg in ex._sent if isinstance(msg, OrderRejectedMsg)]
+        assert len(rejections) == 1
+        assert rejections[0].reason == RejectReason.SELF_TRADE
+
+        # Agent 1's resting ask must remain in the book
+        book = ex.order_books[SYMBOL]
+        assert book.asks, "agent 1's resting ask should survive cancel_newest"
+
+    def test_cancel_oldest_continues_to_external_match(self):
+        """cancel_oldest: self-order removed, incoming then matches external at next level."""
+        ex = self._exchange("cancel_oldest")
+        # Agent 1's self-order at 9_900 (better price, matched first)
+        self._resting_ask(ex, agent_id=1, price=9_900, qty=50)
+        # Agent 2's order at 10_000
+        self._resting_ask(ex, agent_id=2, price=10_000, qty=50)
+
+        # Agent 1 bids at 10_000 — would hit own 9_900 ask first
+        self._incoming_bid(ex, agent_id=1, price=10_000, qty=50)
+
+        cancels = [msg for _, msg in ex._sent if isinstance(msg, OrderCancelledMsg)]
+        assert len(cancels) >= 1, "agent 1's resting ask should be cancelled"
+
+        fills = [msg for _, msg in ex._sent if isinstance(msg, OrderExecutedMsg)]
+        assert (
+            len(fills) >= 1
+        ), "incoming bid should match agent 2's ask after STP removal"
+
+    def test_cancel_newest_market_order(self):
+        """cancel_newest STP also fires for incoming market orders."""
+        ex = self._exchange("cancel_newest")
+        self._resting_ask(ex, agent_id=1, price=10_000, qty=100)
+
+        self._incoming_market_bid(ex, agent_id=1, qty=100)
+
+        rejections = [msg for _, msg in ex._sent if isinstance(msg, OrderRejectedMsg)]
+        assert len(rejections) == 1
+        assert rejections[0].reason == RejectReason.SELF_TRADE
+        assert ex.order_books[
+            SYMBOL
+        ].asks, "resting ask should survive cancel_newest market order"

@@ -60,15 +60,24 @@ class OrderBook:
         sell_transactions: An ordered list of all previous sell transaction timestamps and quantities.
     """
 
-    def __init__(self, owner: Agent, symbol: str) -> None:
+    def __init__(
+        self, owner: Agent, symbol: str, stp_mode: str = "cancel_newest"
+    ) -> None:
         """Creates a new OrderBook class instance for a single symbol.
 
         Arguments:
             owner: The agent this order book belongs to, usually an `ExchangeAgent`.
             symbol: The symbol of the stock or security that is traded on this order book.
+            stp_mode: Self-trade prevention mode. One of ``"cancel_newest"``,
+                ``"cancel_oldest"``, or ``"none"``.
         """
         self.owner: Agent = owner
         self.symbol: str = symbol
+        self.stp_mode: str = stp_mode
+        # Flag set by execute_order() when cancel_oldest STP removes a resting
+        # self-order. Callers (handle_limit_order, handle_market_order) check
+        # this flag and retry matching rather than exiting the loop.
+        self._stp_cancelled_resting: bool = False
         self.bids: list[PriceLevel] = []
         self.asks: list[PriceLevel] = []
         self.last_trade: int | None = None
@@ -221,6 +230,13 @@ class OrderBook:
                     break
 
             else:
+                # cancel_newest STP: execute_order set quantity=0 and sent the rejection.
+                if order.quantity == 0:
+                    break
+                # cancel_oldest STP: a resting self-order was removed; retry matching.
+                if self._stp_cancelled_resting:
+                    self._stp_cancelled_resting = False
+                    continue
                 if tif in (TimeInForce.IOC, TimeInForce.FOK):
                     # IOC/FOK: do NOT enter the book — cancel the unfilled remainder.
                     if order.quantity > 0 and not quiet:
@@ -299,6 +315,10 @@ class OrderBook:
 
         while order.quantity > 0:
             if self.execute_order(order) is None:
+                # cancel_oldest STP: a resting self-order was removed; retry.
+                if self._stp_cancelled_resting:
+                    self._stp_cancelled_resting = False
+                    continue
                 break
 
     def execute_order(self, order: Order) -> Order | None:
@@ -378,6 +398,28 @@ class OrderBook:
             # When two limit orders are matched, they execute at the price that
             # was being "advertised" in the order book.
             matched_order.fill_price = matched_order.limit_price
+
+            # Self-trade prevention: check before executing the fill.
+            if self.stp_mode != "none" and order.agent_id == matched_order.agent_id:
+                if self.stp_mode == "cancel_newest":
+                    # Cancel the incoming order. Re-insert the resting order that
+                    # was already popped, then notify the incoming agent and signal
+                    # the caller to stop further matching.
+                    self.enter_order(matched_order, quiet=True)
+                    self.owner.send_message(
+                        order.agent_id,
+                        OrderRejectedMsg(order.order_id, RejectReason.SELF_TRADE),
+                    )
+                    order.quantity = 0  # signals handle_limit_order to break cleanly
+                    return None
+                else:  # cancel_oldest
+                    # Resting order already popped from the book; cancel it and
+                    # let the incoming order retry matching.
+                    self.owner.send_message(
+                        matched_order.agent_id, OrderCancelledMsg(matched_order)
+                    )
+                    self._stp_cancelled_resting = True
+                    return None
 
             if order.side.is_bid():
                 self.buy_transactions.append(

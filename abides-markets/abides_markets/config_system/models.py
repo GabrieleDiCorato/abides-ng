@@ -300,6 +300,15 @@ class ExchangeConfig(BaseModel):
         ),
         json_schema_extra={"unit": "nanoseconds"},
     )
+    self_trade_prevention: Literal["cancel_newest", "cancel_oldest", "none"] = Field(
+        default="cancel_newest",
+        description=(
+            "Self-trade prevention (STP) mode. 'cancel_newest' rejects the incoming "
+            "order when it would match a resting order from the same agent (FIX CN). "
+            "'cancel_oldest' cancels the resting self-order and lets the incoming order "
+            "continue matching (FIX CO). 'none' disables STP entirely."
+        ),
+    )
 
     def build(self, context: ExchangeContext) -> Any:
         """Construct an ExchangeAgent from this config and context."""
@@ -322,6 +331,7 @@ class ExchangeConfig(BaseModel):
             stream_history=self.stream_history_length,
             random_state=context.random_state,
             opening_prices=context.opening_prices,
+            stp_mode=self.self_trade_prevention,
         )
 
 
