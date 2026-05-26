@@ -405,6 +405,7 @@ Rejection reasons (`RejectReason` enum in `abides_markets.messages.orderbook`):
 | `INVALID_QUANTITY` | Quantity ≤ 0 or non-integer; checked by `OrderBook` |
 | `INVALID_PRICE` | Limit price < 0 or non-integer (limit orders only) |
 | `INSUFFICIENT_LIQUIDITY` | Reserved; not currently emitted — see FOK note below |
+| `SELF_TRADE` | Incoming order would match a resting order from the same agent (`cancel_newest` mode only) |
 
 **FOK orders**: a fill-or-kill order that cannot be fully matched sends
 `OrderCancelledMsg`, **not** `OrderRejectedMsg`.  Agents must handle
@@ -414,6 +415,60 @@ status for a fully unfilled FOK).
 `quiet=True` (passed to `OrderBook.handle_limit_order`) suppresses the reject:
 no `OrderRejectedMsg` is sent and `on_order_rejected` is never called.  This
 matches the suppression contract for `OrderAcceptedMsg` and `OrderCancelledMsg`.
+
+### Self-Trade Prevention (STP)
+
+When two orders from the **same agent** (`agent_id` comparison) would otherwise
+execute against each other, the exchange applies the STP mode set in
+`ExchangeConfig.self_trade_prevention` (default `"cancel_newest"`).  The check
+fires inside `OrderBook.execute_order()` before any fill is recorded.
+
+**Mode `"cancel_newest"` (default — FIX CN)**
+
+- The *incoming* order receives `OrderRejectedMsg(reason=RejectReason.SELF_TRADE)`.
+- The *resting* order is re-inserted into the book and remains live.
+- Handle this in `on_order_rejected()`:
+
+```python
+from abides_markets.messages.orderbook import RejectReason
+
+def on_order_rejected(self, order_id: int, reason: RejectReason) -> None:
+    if reason == RejectReason.SELF_TRADE:
+        # Incoming order was blocked; resting order is still alive.
+        pass
+    super().on_order_rejected(order_id, reason)
+```
+
+**Mode `"cancel_oldest"` (FIX CO)**
+
+- The *resting* order receives `OrderCancelledMsg`.  **No message is sent to
+  the incoming agent.**
+- The incoming order continues the matching loop and may fill against other
+  resting orders from different agents.
+- You must handle `order_cancelled()` for the resting order; the incoming
+  agent receives no rejection and no indication that STP fired.
+
+**Mode `"none"`**
+
+STP is disabled.  Same-agent orders execute normally.
+
+> STP applies to both limit and market orders.  Agent identity (`agent_id`) is
+> the sole criterion; sub-account or strategy-level STP is not implemented.
+
+**Config knob** — set `ExchangeConfig.self_trade_prevention` when building via
+the declarative config system:
+
+```python
+from abides_markets.config_system import SimulationBuilder
+from abides_markets.config_system.models import ExchangeConfig
+
+config = (
+    SimulationBuilder()
+    .apply_template("rmsc04")
+    .exchange(ExchangeConfig(self_trade_prevention="cancel_oldest"))
+    .build()
+)
+```
 
 ---
 

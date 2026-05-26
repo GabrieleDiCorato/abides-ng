@@ -68,8 +68,18 @@ class OrderBook:
         Arguments:
             owner: The agent this order book belongs to, usually an `ExchangeAgent`.
             symbol: The symbol of the stock or security that is traded on this order book.
-            stp_mode: Self-trade prevention mode. One of ``"cancel_newest"``,
-                ``"cancel_oldest"``, or ``"none"``.
+            stp_mode: Self-trade prevention mode.  One of ``"cancel_newest"``
+                (default, FIX CN), ``"cancel_oldest"`` (FIX CO), or
+                ``"none"`` (STP disabled).  Passed unchanged to every
+                matching call in ``execute_order()``.
+
+        Notes:
+            ``_stp_cancelled_resting`` is an internal boolean flag, reset to
+            ``False`` at the start of each matching-loop iteration by
+            ``handle_limit_order()`` and ``handle_market_order()``.  When
+            ``cancel_oldest`` STP removes a resting order, ``execute_order()``
+            sets it to ``True`` so the caller retries matching rather than
+            exiting the loop.
         """
         self.owner: Agent = owner
         self.symbol: str = symbol
@@ -327,6 +337,18 @@ class OrderBook:
         Returns the matched order or None if no match found.  DOES remove,
         or decrement quantity from, the matched order from the order book
         (i.e. executes at least a partial trade, if possible).
+
+        Self-trade prevention (STP) is checked *before* the fill is recorded.
+        When STP fires, the method returns ``None`` without executing:
+
+        - ``"cancel_newest"``: sets ``order.quantity = 0`` (signals the caller
+          to break the matching loop), re-inserts the resting order, and sends
+          ``OrderRejectedMsg(reason=RejectReason.SELF_TRADE)`` to the incoming
+          agent.
+        - ``"cancel_oldest"``: cancels the resting order via
+          ``OrderCancelledMsg`` to its owner, sets
+          ``self._stp_cancelled_resting = True`` (signals the caller to retry
+          matching), and sends **no message** to the incoming agent.
 
         Arguments:
             order: The order to execute.

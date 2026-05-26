@@ -185,6 +185,47 @@ class ExchangeAgent(FinancialAgent):
         opening_prices: dict[str, int] | None = None,
         stp_mode: str = "cancel_newest",
     ) -> None:
+        """Initialises the ExchangeAgent.
+
+        Arguments:
+            id: Integer agent id; must equal this agent's position in the
+                ``Kernel.agents`` list (enforced by the kernel).
+            mkt_open: Simulation timestamp (nanoseconds) at which the market
+                opens.
+            mkt_close: Simulation timestamp (nanoseconds) at which the market
+                closes.
+            symbols: Ticker symbols this exchange accepts orders for.  An
+                ``OrderBook`` is created for each symbol.
+            name: Human-readable agent name used in logging.
+            type: Agent-type label used in logging.
+            random_state: Seeded RNG for this agent.  When ``None``, an
+                unseeded state is created.
+            book_logging: When ``True``, log L2 book snapshots at each update.
+                Prefer ``book_capture`` for new code; this flag is kept for
+                backward compatibility.
+            book_log_depth: Number of price levels to capture per book side.
+            book_capture: Explicit book-capture mode (``"off"``, ``"l1"``,
+                ``"l2"``).  When ``None``, derived from ``book_logging``.
+            pipeline_delay: Additional order-processing latency in nanoseconds,
+                applied to order activity only (not market-hours queries).
+            computation_delay: Per-message computation delay in nanoseconds.
+            stream_history: Number of recent trades retained for
+                transacted-volume queries.
+            log_orders: When ``True``, log all order activity (submits,
+                cancels, fills) via ``logEvent``.
+            use_metric_tracker: When ``True``, instantiate a per-symbol
+                ``MetricTracker`` for execution-quality metrics.
+            opening_prices: Per-symbol fallback opening prices in integer
+                cents, used when no oracle is attached.  ``None`` defers to
+                the oracle.
+            stp_mode: Self-trade prevention mode applied to every
+                ``OrderBook`` on this exchange.  One of ``"cancel_newest"``
+                (default, FIX CN — incoming order rejected), ``"cancel_oldest"``
+                (FIX CO — resting order cancelled, incoming order continues),
+                or ``"none"`` (STP disabled).  Prefer
+                ``ExchangeConfig.self_trade_prevention`` when building via
+                the declarative config system.
+        """
         super().__init__(id, name, type, random_state)
 
         # symbols
