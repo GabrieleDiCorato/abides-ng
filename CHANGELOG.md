@@ -13,345 +13,118 @@ reference.
 ## [0.1.0] - Unreleased
 
 ### Added
-- **Self-trade prevention (STP)** in the matching engine: `ExchangeConfig.self_trade_prevention`
-  accepts `"cancel_newest"` (default, FIX CN — rejects the incoming order),
-  `"cancel_oldest"` (FIX CO — cancels the resting self-order and continues matching),
-  or `"none"` (STP disabled). Incoming agents receive `OrderRejectedMsg(reason=SELF_TRADE)`;
-  cancelled resting agents receive `OrderCancelledMsg`. Applies to both limit and market orders.
-- **`SimulationConfig.to_builder()`** and **`SimulationBuilder.from_config(config)`**
-  modification, then re-compile.
-- **`SimulationBuilder.to_dict()`** serialises the builder's current state to a
-  plain dict for inspection or snapshot comparison.
-- **Individual market-field setters** — `.ticker()`, `.date()`, `.start_time()`,
-  `.end_time()`, and `.opening_price()` — let you adjust a single market field
-  without replacing the full `MarketConfig`. `.market()` continues to accept a
-  complete `MarketConfig` for wholesale replacement.
-- **`AgentRegistry.name_for_class(cls)`** returns the registered agent name for a
+
+- **Self-trade prevention (STP)** — `ExchangeConfig.self_trade_prevention` accepts
+  `"cancel_newest"` (default, FIX CN), `"cancel_oldest"` (FIX CO), or `"none"`.
+  Incoming agents receive `OrderRejectedMsg(reason=SELF_TRADE)`; cancelled resting
+  agents receive `OrderCancelledMsg`.
+- **`SimulationConfig.to_builder()` / `SimulationBuilder.from_config(config)`** —
+  round-trip a config back to a builder for incremental modification and re-compilation.
+- **`SimulationBuilder.to_dict()`** — serialise the builder's current state to a plain
+  dict for inspection or snapshot comparison.
+- **Individual market-field setters** on `SimulationBuilder` — `.ticker()`, `.date()`,
+  `.start_time()`, `.end_time()`, and `.opening_price()` adjust a single market field
+  without replacing the full `MarketConfig`.
+- **`AgentRegistry.name_for_class(cls)`** — look up the registered agent name for a
   given config class.
+- **`EventType` StrEnum** — all statically-known `logEvent` event-type strings are now
+  typed enum members. Existing DataFrame comparisons and log-parsing code require no
+  changes.
+- **Runtime validation in `Agent.logEvent()`** — passing an unregistered string emits a
+  `UserWarning`, surfacing typos that were previously silent.
+- **Order rejection pipeline** — `OrderRejectedMsg` and `RejectReason`
+  (`INVALID_QUANTITY`, `INVALID_PRICE`, `UNKNOWN_SYMBOL`, `SELF_TRADE`) are re-exported
+  from `abides_markets`. `TradingAgent.on_order_rejected(order_id, reason)` is an
+  overridable hook. `SimulationResult.rejected_order_logs()` returns a dedicated
+  `RejectedOrderLogsSchema` DataFrame. `OrderLifecycle.rejection_latency_ns` records
+  submission-to-rejection elapsed time.
+- **Declarative event-sink configuration** — `SimulationMeta` accepts `event_sinks`,
+  `log_root`, `show_trace_messages`, and `disable_event_log_for`. A discriminated
+  `SinkConfig` family (`MemorySinkConfig`, `BZ2PickleSinkConfig`, `ParquetSinkConfig`,
+  `OrderBookSnapshotMemorySinkConfig`, `OrderBookHistoryMemorySinkConfig`) wires any
+  sink layout through config without touching the `Kernel` API.
+  `SimulationBuilder.event_sinks(*sinks)` offers a typed shortcut. When
+  `event_sinks is None` (the default), behaviour is unchanged.
+- **`ConfigError`** — raised by the compiler when an explicit `event_sinks` list
+  conflicts with `exchange.book_logging=True`, references an unknown symbol, or requests
+  `ParquetSinkConfig` without `pyarrow` installed.
+- **Complete event payload schema registry** — `EVENT_TYPE_SCHEMA` is a frozen registry
+  of every shipped event type with typed field schemas. New schemas: `FILL_PNL`,
+  `IMBALANCE_PAYLOAD`, `CIRCUIT_BREAKER`. `ParquetSink` now builds one typed Arrow
+  schema per registered `PayloadSchema`.
+- **`HOLDINGS_UPDATED` delta stream** — reshaped to `(symbol, delta_qty, qty_after,
+  cash_after_cents)`. New `abides_markets.utils.reconstruct_holdings(rows)` folds a
+  delta stream back into a holdings snapshot.
+- **`Order.to_payload_tuple()`** — returns the 11-field positional tuple aligned with
+  the `ORDER_EVENT` schema, with an `order_kind` discriminator per subclass.
 
 ### Changed (Breaking)
-- **`SimulationBuilder.from_template()` renamed to `apply_template()`.**
-  Replace every `.from_template(t)` call with `.apply_template(t)`. The old
-  name is gone.
-- **`SimulationBuilder.enable_agent()` now requires a typed config instance.**
-  The string-name-plus-kwargs form is removed. Old:
+
+- **`SimulationBuilder.from_template()` → `apply_template()`.**
+- **`SimulationBuilder.enable_agent()` requires a typed config instance.** Old:
   `.enable_agent("noise", count=10, computation_delay=200)`. New:
   `.enable_agent(NoiseAgentConfig(computation_delay=200), count=10)`.
-  Keyword arguments that were previously passed inline now belong on the config
-  object.
-- **`SimulationBuilder.oracle()`, `.exchange()`, `.latency()`, and `.meta()` now
-  accept typed instances, not keyword dicts.** For example,
-  `.oracle(SparseMeanRevertingOracleConfig(...))` replaces any kwargs form.
-  Passing `None` to `.oracle()` remains valid.
-
-### Removed
-- **`ExternalDataOracleConfig`** is removed. Subclass one of the concrete oracle
-  configs (`SparseMeanRevertingOracleConfig`, `MeanRevertingOracleConfig`) to
-  inject custom fundamental data, or open a feature request for a supported
-  extension point.
-- **`SimulationBuilder.oracle_instance()`**, `compile(oracle_instance=...)`, and
-  `run_simulation(oracle_instance=...)` are removed. The external-oracle injection
-  escape hatch is gone with no replacement in this release.
-
-### Added
-- **`EventType` StrEnum** in `abides_core.telemetry.event_payloads`. All
-  statically-known `logEvent` event type strings are now `StrEnum` members.
-  Because `StrEnum` IS `str`, existing DataFrame comparisons and log-parsing
-  code are backward compatible with no changes required. The `EVENT_TYPE_SCHEMA`
-  dict now uses `EventType` keys.
-- **Runtime validation in `Agent.logEvent()`.** Passing a raw `str` that is not
-  an `EventType` member emits a `UserWarning` at call time, surfacing typos that
-  were previously silent.
-
-### Fixed
-- **End-to-end order-rejection analytics.** Rejected submissions flow
-  through the bus as typed `OrderRejectedMsg(order_id, reason)` events
-  under the registered `ORDER_REJECTED` schema (payload tuple
-  `(order_id, reason)`). `OrderLifecycle` marks rejected orders
-  terminal as `"rejected"` (they are not tracked as still resting), and
-  `TradingAgent.on_order_rejected()` removes the rejected order from
-  `self.orders` so open-order state stays consistent.
-- **`ExchangeAgent` rejects unknown symbols on every order-lifecycle
-  path.** Limit, market, cancel, partial-cancel, modify, replace, and
-  stop handlers all emit `OrderRejectedMsg(UNKNOWN_SYMBOL)` for
-  requests that reference an unregistered symbol, instead of dropping
-  them silently.
-
-### Added
-- **`OrderRejectedMsg` and `RejectReason`** (defined in
-  `abides_markets.messages.orderbook`) are re-exported from the
-  top-level `abides_markets` package. `RejectReason` members are
-  `INVALID_QUANTITY`, `INVALID_PRICE`, and `UNKNOWN_SYMBOL`;
-  `INSUFFICIENT_LIQUIDITY` is reserved in the enum but unused — FOK
-  orders continue to produce `OrderCancelledMsg` per FIX convention.
-- **`TradingAgent.on_order_rejected(order_id, reason)`** is an
-  overridable hook for custom rejection handling. The base
-  implementation logs at `WARNING` level and clears the order from
-  `self.orders`. Orders routed through `OrderBook.handle_limit_order`
-  with `quiet=True` continue to suppress the reject silently,
-  consistent with how `quiet` suppresses fills and accepts.
-- **`SimulationResult.rejected_order_logs()`** returns a DataFrame of
-  `ORDER_REJECTED` rows shaped by the new **`RejectedOrderLogsSchema`**.
-  This accessor is separate from the strict `order_logs()`, which
-  excludes rejections to keep its schema free of nullable
-  rejection-only columns.
-- **`OrderLifecycle.rejection_latency_ns: int | None`** —
-  submission-to-rejection elapsed time for rejected orders.
-  `resting_time_ns` is `None` for rejected orders (they never entered
-  the book).
-- **`BOOK_LIMIT` and `BOOK_EXEC` schema field collision with `InMemorySink`.**
-  Both `PayloadSchema` instances had `"agent_id"` as a field name, which silently
-  collided with the `"agent_id"` column in `InMemorySink._COMMON_COLS`, causing
-  double-appends and an `IndexError` when `agent_log()` was called. The conflicting
-  field was renamed to `"submitter_id"` in both schemas. A runtime guard was added
-  to `InMemorySink.on_event()` that raises `ValueError` immediately when any
-  `PayloadSchema` field name overlaps with a common column, preventing silent
-  data corruption.
-- **`Kernel.run()` now finalises sinks even when the runner raises.**
-  The main loop is wrapped in `try` / `finally` semantics: if
-  `runner()` raises, `terminate()` is invoked from the cleanup branch
-  so every `EventSink.on_simulation_end()` callback fires (flushing
-  `BZ2PickleSink` / `ParquetSink` output and shutting the
-  `EventBus` down) before the original exception propagates. If
-  `terminate()` itself fails during cleanup, the failure is logged via
-  `logger.exception` and the original runner exception is re-raised
-  intact — never masked.
-- **`AdaptivePOVMarketMakerAgent` polling loop no longer goes permanently
-  silent when a spread query returns an empty book.**
-  `set_wakeup` was gated on `mid is not None` — when the exchange returned
-  no bid or ask, the agent never rescheduled itself and executed zero
-  trades for the rest of the session. The reschedule is now unconditional
-  once both `AWAITING_SPREAD` and `AWAITING_TRANSACTED_VOLUME` are cleared;
-  only `place_orders` remains gated on `mid`.
-- **Removed `append_summary_log=True` from `NoiseAgent.kernel_stopping`
-  and `ValueAgent.kernel_stopping`,** eliminating the remaining two
-  `DeprecationWarning`s that persisted after the earlier `TradingAgent`
-  fix.
-- **`scripts/risk_eval.py` warning printer is now ASCII-safe on Windows.**
-  Captured warning messages are encoded to ASCII (replacing non-ASCII
-  characters) before printing, preventing a `UnicodeEncodeError` on
-  cp1252 terminals when library code emits Unicode symbols.
-
-### Added
-- **Declarative event-sink configuration.**
-  `SimulationMeta` now exposes `event_sinks`, `log_root`,
-  `show_trace_messages`, and `disable_event_log_for` fields. A new
-  discriminated `SinkConfig` family (`MemorySinkConfig`,
-  `BZ2PickleSinkConfig`, `ParquetSinkConfig`,
-  `OrderBookSnapshotMemorySinkConfig`,
-  `OrderBookHistoryMemorySinkConfig`) lets users wire any sink layout
-  through the declarative config — including disk-backed `ParquetSink`
-  output — without dropping to the low-level `Kernel` API. The compiler
-  translates these into live sink instances at `compile()` time and
-  validates symbol references against the exchange. When
-  `event_sinks is None` (the default), behaviour is byte-identical to
-  the prior auto-registered sink set. New `SimulationBuilder.meta(**kw)`
-  escape-hatch covers fields without a dedicated builder method, and
-  the dedicated `SimulationBuilder.event_sinks(*sinks)` method offers
-  a typed, discoverable shortcut for configuring the sink list.
-- **`ConfigError`** (subclass of `ValueError`) raised by the compiler
-  when an explicit `event_sinks` list is combined with
-  `exchange.book_logging=True`, when an order-book sink references a
-  symbol absent from the exchange, or when a `ParquetSinkConfig` is
-  requested in an environment that does not have `pyarrow` installed.
-
-### Changed
-- **`SinkConfig` is now a tagged (discriminated) union** built with
-  `Annotated[..., Field(discriminator="kind")]`. The set of accepted
-  kinds is unchanged; validation errors are sharper (mentioning the
-  offending `kind`) and dispatch is faster.
-
-### Changed (Breaking)
+- **`SimulationBuilder.oracle()`, `.exchange()`, `.latency()`, and `.meta()` accept
+  typed instances only**, not keyword dicts.
+- **`Kernel.__init__` no longer accepts `log_root`.** Pass a
+  `BZ2PickleLogWriter(root, dir)` as `log_writer=...` directly. The `compile()` /
+  `run_simulation()` path is unaffected.
+- **Order-lifecycle event payloads** — every event in the `ORDER_EVENT` family now ships
+  an 11-field positional tuple (from `order.to_payload_tuple()`) instead of
+  `order.to_dict()`. `parse_logs_df()` projects the tuple into the same named columns.
+- **`Side` and `TimeInForce` are now `IntEnum`.** Wire payloads carry the integer value;
+  use `Side.legacy_str()` / `TimeInForce.legacy_str()` for human-readable rendering.
+- **Spread and trade payloads** — `BEST_BID` / `BEST_ASK` now ship `(symbol, price,
+  qty)`; `LAST_TRADE` ships `(symbol, avg_price_cents, qty)`. CSV-in-string payloads
+  are gone.
+- **`CIRCUIT_BREAKER_TRIPPED`** now ships `(reason, value)`. **`MARK_TO_MARKET`** now
+  ships a bare integer (cents) under the `CASH` schema.
+- **`EXECUTION_SUMMARY`, `SLICE_DECISION`, `POV_SUMMARY`, `AMM_FLATTEN`, `FILL_PNL`,
+  `MKT_CLOSED`** now ship the positional tuple / `EMPTY_PAYLOAD` form mandated by their
+  registered schemas.
 - **Book-sink configs use singular `symbol: str | None`** instead of
-  `symbols: list[str] | None`. `OrderBookSnapshotMemorySinkConfig` and
-  `OrderBookHistoryMemorySinkConfig` now describe exactly one sink:
-  `symbol=None` still expands to one sink per exchange symbol, and a
-  non-`None` `symbol` must exist on the exchange. For multi-symbol
-  capture, supply one config per symbol.
+  `symbols: list[str] | None`. For multi-symbol capture, supply one config per symbol.
 
 ### Removed
-- **`OrderBookSnapshotMemorySinkConfig.sampling`** field. The
-  underlying `OrderBookSnapshotMemorySink` took no sampling parameter,
-  so the field was silently ignored. It may return if and when the
-  sink gains real sampling support; today, configs that set it are
-  rejected by `extra=forbid`.
 
-### Changed (Breaking)
-- **`Kernel.__init__` no longer accepts `log_root`.** Callers that need
-  a non-default log root must construct `BZ2PickleLogWriter(root, dir)`
-  themselves and pass it as `log_writer=...`. The compiler now wires
-  this from `SimulationMeta.log_root`, so users of `compile()` /
-  `run_simulation()` are unaffected.
-
-- **Payload schemas as a contract.**
-  `abides_core.event_payloads.EVENT_TYPE_SCHEMA` is now a complete,
-  frozen registry of every shipped event type. Each entry maps to a
-  `PayloadSchema(name, version, fields)` whose `fields` arity
-  determines the on-wire payload shape (0 → `EMPTY_PAYLOAD`, 1 → bare
-  scalar, ≥ 2 → positional tuple). New schemas: `FILL_PNL`,
-  `IMBALANCE_PAYLOAD`, `CIRCUIT_BREAKER`. New singleton
-  `EMPTY_PAYLOAD` (`()`).
-- **Typed Arrow columns in `ParquetSink` and `HOLDINGS_UPDATED` delta reshape.**
-  - `ParquetSink` now builds one typed Arrow schema per registered
-    `PayloadSchema`, so each event-type file carries one named, typed
-    column per field (e.g. `order_id: int64`, `symbol: string`,
-    `delta_qty: int64`). No unpickling step is needed when reading
-    typed event buckets. `BUS_FORMAT_VERSION` bumped to `"2"`;
-    existing v1 files are rejected at read time.
-  - `HOLDINGS_UPDATED` reshaped from a deep-copied `dict[str,int]`
-    snapshot to the lean `HOLDINGS_DELTA` v2 schema: positional tuple
-    `(symbol, delta_qty, qty_after, cash_after_cents)`. `delta_qty` is
-    signed (positive for buys, negative for sells). At `first_wake` one
-    row per held symbol is emitted with `delta_qty == qty_after`, making
-    the stream self-contained.
-  - New `abides_markets.utils.reconstruct_holdings(rows)` folds an
-    iterable of `HOLDINGS_DELTA` tuples (or a DataFrame) back into a
-    `dict[str, int]` holdings snapshot using last-write-wins semantics.
-  - Removed `deepcopy_event=True` from all `HOLDINGS_UPDATED` call
-    sites (tuples are immutable).
-  - Removed three stale call sites that emitted `HOLDINGS_UPDATED` on
-    order-state-refresh paths that do not mutate `self.holdings`
-    (`order_partial_cancelled`, `order_modified`, `order_replaced`).
-- `Side.legacy_str()` and `TimeInForce.legacy_str()` — explicit
-  human-readable accessors retained for reporting; the enum values
-  themselves are now `IntEnum` and cross the wire as integers.
-- `InMemorySink.columns` (zero-copy access to the per-event-type
-  columnar storage) and `InMemorySink.bucket_schema(event_type)`
-  (returns the `PayloadSchema` chosen for a given bucket, or `None`).
-- `abides-core/tests/test_event_payload_schema.py` — build-time AST
-  audit that walks every in-tree `.py` file and fails if a publisher
-  call site uses an unregistered string-literal `event_type` or an
-  f-string / `str(x)` payload literal.
-- Three-valued `book_capture` field on `ExchangeAgent` (`"off"` / `"l1"` /
-  `"l2"`) — fine-grained control over order-book snapshot retention.
-- Order-book capture flows through the `EventBus`: new
-  `OrderBookSnapshotMemorySink` and `OrderBookHistoryMemorySink`, one
-  pair per symbol. Typed `NamedTuple` payloads for `LIMIT`, `EXEC`,
-  `CANCEL`, `CANCEL_PARTIAL`, `MODIFY`, `REPLACE`.
-- Publisher-side L1 deduplication for `book_capture="l1"`.
-- Optional `ParquetSink` (`abides_core.parquet_sink`) for columnar
-  persistence of bus emissions to per-bucket Parquet files, with
-  atomic writes via a `.partial/` staging directory, optional
-  row-count checkpoint rotation, schema/bus-format version metadata,
-  and a `__generic__` fallback for unknown event types. Install with
-  `pip install 'abides-ng[parquet]'`. Companion `read_parquet_logs`
-  reader returns a `dict[kind, dict[key, DataFrame]]`, and
-  `unpickle_payloads` materializes pickled payload columns.
-- `Order`, `LimitOrder`, `MarketOrder` and `StopOrder` now use
-  `__slots__` — instances drop the per-instance `__dict__`, saving
-  roughly 280 bytes per order on CPython 3.12.
-- `Order.to_payload_tuple()` (new abstract method) returns an
-  11-field positional tuple aligned with the `ORDER_EVENT` schema in
-  `abides_core.event_payloads`, with an `order_kind` class
-  discriminator (`"LIMIT"` / `"MARKET"` / `"STOP"`) per subclass.
-
-### Changed
-- **Breaking — order-lifecycle payloads.** Every event in the
-  `ORDER_EVENT` family (`ORDER_SUBMITTED`, `ORDER_ACCEPTED`,
-  `ORDER_EXECUTED`, `ORDER_CANCELLED`, `PARTIAL_CANCELLED`,
-  `ORDER_MODIFIED`, `ORDER_REPLACED`, `CANCEL_SUBMITTED`,
-  `CANCEL_PARTIAL_ORDER`, `MODIFY_ORDER`, `REPLACE_ORDER`,
-  `STOP_ORDER_SUBMITTED`, `STOP_TRIGGERED`, `STOP_ORDER_ACCEPTED`,
-  plus the dynamic `<message.type()>` echoes from `ExchangeAgent`)
-  now ships the 11-field `ORDER_EVENT` positional tuple produced by
-  `order.to_payload_tuple()` instead of the legacy `order.to_dict()`
-  dict. `parse_logs_df()` projects the tuple back into the same
-  named columns existing consumers expect.
-- **Breaking — `Side` and `TimeInForce` are `IntEnum`.** Wire payloads
-  now carry the integer enum value; use `Side.legacy_str()` /
-  `TimeInForce.legacy_str()` for human-readable rendering.
-- **Breaking — `BEST_BID` / `BEST_ASK`** now ship
-  `(symbol, price, qty)`; **`LAST_TRADE`** now ships
-  `(symbol, avg_price_cents, qty)`. The CSV-in-string payloads are
-  gone.
-- **Breaking — `CIRCUIT_BREAKER_TRIPPED`** now ships
-  `(reason, value)`; the previously asymmetric `loss` / `orders`
-  integer is harmonised under one field.
-- **Breaking — `MARK_TO_MARKET`** now ships a bare integer (cents)
-  under the `CASH` schema (was a free-form `str` under the `SUMMARY`
-  schema). The per-symbol breakdown that used to share the name is
-  now a `logger.debug` line, not a logged event.
-- **Breaking — `EXECUTION_SUMMARY`, `SLICE_DECISION`, `POV_SUMMARY`,
-  `AMM_FLATTEN`, `FILL_PNL`, `MKT_CLOSED`** now ship the positional
-  tuple / `EMPTY_PAYLOAD` form mandated by their registered schemas.
-- **`ExchangeAgent` receipt echoes** are now allowlisted to
-  `QueryMsg`, `MarketHoursRequestMsg`, `MarketClosePriceRequestMsg`
-  and `MarketDataSubReqMsg`, each logged with an `EMPTY_PAYLOAD`
-  under the message class name. Any other message type is dropped
-  with a stdlib-logger warning rather than leaking the raw
-  `Message` instance onto the bus.
-- **`InMemorySink`** rebuilt around a per-event-type columnar layout
-  (`_cols: dict[event_type, dict[column, list]]`). Each bucket
-  carries the four common wire columns (`agent_id`, `agent_type`,
-  `sim_time_ns`, `seq`) plus one column per registered schema
-  field; payload shape is validated before any column is touched
-  (mismatches are diverted to a per-type
-  `"<event_type>::generic"` fallback bucket). `events`,
-  `agent_log()` and `to_dataframe()` reconstruct on demand and
-  remain fully backwards-compatible.
-- **`parse_logs_df`** is now schema-aware: registered payloads are
-  projected into named columns via `EVENT_TYPE_SCHEMA`; arity 0 →
-  `{"EmptyEvent": True}`, arity 1 → `{fields[0]: value}`, arity ≥ 2
-  → `dict(zip(fields, payload, strict=True))`. Dict payloads pass
-  through unchanged.
-- `EventBus` is now the single dispatch hub for agent events, metrics,
-  and order-book snapshots. `Agent.logEvent()` and `Agent.report_metric()`
-  publish through the bus; `InMemorySink` is the default sink.
-- `Kernel` accepts injectable `LogWriter` and `event_sinks`; `log_root`
-  is a first-class kwarg.
-- `parse_logs_df` rebuilt around a single `pd.DataFrame.from_records`
-  call.
-- `Order.__eq__` now compares the MRO-walked slot tuple instead of
-  `self.__dict__` (slotted instances expose no instance dict). The
-  semantics are preserved: same concrete type, same data → equal.
-  `Order` instances remain unhashable (`__hash__ = None`).
-- `Order.to_dict()` no longer round-trips through `deepcopy(self).__dict__`
-  — it now reads slot values directly. The returned key set and
-  shape are preserved; the change drops an unnecessary defensive copy
-  (sinks must not mutate received payloads).
-- `Kernel.write_summary_log()` now honours `skip_log`: when set, the
-  method early-returns instead of building the summary `DataFrame`.
-  The injected `_log_writer` was already a `NoOpLogWriter` in that
-  mode, so on-disk behaviour is unchanged — the wasted per-terminate
-  `pd.DataFrame` allocation is dropped.
-- `STOP_ORDER_ACCEPTED` now emits the `ORDER_EVENT` tuple, joining
-  the rest of the order lifecycle. (Earlier in this release it had
-  already been changed from `str(order)` to `order.to_dict()`; the
-  payload-schema migration supersedes that intermediate form.)
+- **`ExternalDataOracleConfig`** — subclass a concrete oracle config or open a feature
+  request for a supported extension point.
+- **`SimulationBuilder.oracle_instance()`** and the `oracle_instance=...` parameter on
+  `compile()` / `run_simulation()` — the external-oracle injection escape hatch is gone
+  with no replacement in this release.
+- **`OrderBookSnapshotMemorySinkConfig.sampling`** — was silently ignored; configs that
+  set it are now rejected by `extra=forbid`.
 
 ### Deprecated
-- `Order.to_dict()` is retained as a deprecation-window wrapper that
-  rebuilds the legacy dict from the slot values; it will be removed
-  in a future release. New producers must call
-  `order.to_payload_tuple()` (enforced by the AST audit).
-- `OrderBook.book_log2` and `OrderBook.history` — read from the
-  corresponding sink instead.
-- Direct `agent.log` access — use
-  `kernel.event_bus.in_memory_sink.agent_log(agent_id)`.
-- Legacy bzip2-pickle log path: `BZ2PickleLogWriter` and
-  `BZ2PickleSink` now emit a `DeprecationWarning` (once per process)
-  on construction. Migrate to `ParquetSink`
-  (`abides_core.parquet_sink.ParquetSink`) or another EventBus-
-  registered columnar sink.
-- `Agent.logEvent(append_summary_log=True)` and
-  `Kernel.append_summary_log` now emit a `DeprecationWarning` (once
-  per process). The `summary_log` path will be removed; register a
-  `MetricsObserverSink` (or any custom `EventSink`) on
+
+- **`Order.to_dict()`** — call `order.to_payload_tuple()` in new code.
+- **`OrderBook.book_log2` / `OrderBook.history`** — read from the corresponding
+  `EventSink` instead.
+- **Direct `agent.log` access** — use `kernel.event_bus.in_memory_sink.agent_log(agent_id)`.
+- **`BZ2PickleLogWriter` / `BZ2PickleSink`** — emit a `DeprecationWarning` on
+  construction; migrate to `ParquetSink`.
+- **`Agent.logEvent(append_summary_log=True)`** — register a custom `EventSink` on
   `Kernel.event_bus` instead.
 
 ### Fixed
-- **`ExchangeAgent` raw-`Message` leak.** The previous catch-all
-  `self.logEvent(message.type(), message)` could push a raw
-  `Message` instance onto the bus (causing pickle / Parquet
-  serialisation failures downstream). The new isinstance allowlist
-  forces an `EMPTY_PAYLOAD` for query / subscription receipts and
-  drops anything else with a logger warning.
-- Repeated `OrderBook.history` / `book_log2` reads no longer emit
-  spurious deprecation warnings during normal operation.
-- **`create_limit_order`** logs a `WARNING` instead of emitting a
-  `DeprecationWarning` when the requested quantity is zero.
-- **Symbol-mismatch paths in `OrderBook`** log at `ERROR` level instead
-  of emitting a `DeprecationWarning`.
+
+- **Unknown-symbol orders** — `ExchangeAgent` now emits `OrderRejectedMsg(UNKNOWN_SYMBOL)`
+  on every order-lifecycle path (limit, market, cancel, partial-cancel, modify, replace,
+  stop) instead of dropping silently.
+- **`ExchangeAgent` bus leak** — query and subscription receipts now emit `EMPTY_PAYLOAD`;
+  unrecognised message types are dropped with a logger warning rather than pushing a raw
+  `Message` object onto the bus.
+- **Sink finalisation on error** — `Kernel.run()` calls `terminate()` in a `finally`
+  block, ensuring `EventSink.on_simulation_end()` callbacks fire even when the runner
+  raises.
+- **`AdaptivePOVMarketMakerAgent` stall** — the agent no longer goes permanently silent
+  when a spread query returns an empty book; wakeup is rescheduled unconditionally after
+  each query cycle.
+- **`InMemorySink` column collision** — the `"agent_id"` payload field in `BOOK_LIMIT`
+  and `BOOK_EXEC` schemas was renamed to `"submitter_id"`; a runtime guard now raises
+  `ValueError` on any schema/common-column name overlap.
+- **Windows console encoding** — `scripts/risk_eval.py` encodes warning text to ASCII
+  before printing, preventing `UnicodeEncodeError` on cp1252 terminals.
 
 ---
 
