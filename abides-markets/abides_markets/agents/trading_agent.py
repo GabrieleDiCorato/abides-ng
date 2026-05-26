@@ -1359,7 +1359,22 @@ class TradingAgent(FinancialAgent):
         self.orders.pop(order_id, None)
         if self.log_orders:
             self.logEvent(EventType.ORDER_REJECTED, (order_id, reason.value))
-        logger.warning("Order %s rejected by exchange: %s", order_id, reason.value)
+        if reason == RejectReason.SELF_TRADE:
+            logger.debug(
+                "Agent %s (id=%s): order %s rejected by exchange: %s",
+                self.name,
+                self.id,
+                order_id,
+                reason.value,
+            )
+        else:
+            logger.warning(
+                "Agent %s (id=%s): order %s rejected by exchange: %s",
+                self.name,
+                self.id,
+                order_id,
+                reason.value,
+            )
 
     def market_closed(self) -> None:
         """

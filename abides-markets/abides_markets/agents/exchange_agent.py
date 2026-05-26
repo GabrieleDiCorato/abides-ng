@@ -569,7 +569,7 @@ class ExchangeAgent(FinancialAgent):
             if self.log_orders:
                 if isinstance(message, (ModifyOrderMsg, ReplaceOrderMsg)):
                     self.logEvent(
-                        message.type(),
+                        EventType(message.type()),
                         message.new_order.to_payload_tuple(),
                         deepcopy_event=False,
                     )
@@ -577,7 +577,7 @@ class ExchangeAgent(FinancialAgent):
                     # Remaining OrderMsg subclasses (LimitOrderMsg, MarketOrderMsg,
                     # CancelOrderMsg, PartialCancelOrderMsg) all carry `.order`.
                     self.logEvent(
-                        message.type(),
+                        EventType(message.type()),
                         message.order.to_payload_tuple(),
                         deepcopy_event=False,  # type: ignore
                     )
@@ -1189,10 +1189,15 @@ class ExchangeAgent(FinancialAgent):
         if isinstance(message, OrderBookMsg):
             super().send_message(recipient_id, message, delay=self.pipeline_delay)
             if self.log_orders:
-                # OrderReplacedMsg carries .old_order/.new_order; the rest
-                # carry either .order or .new_order — log the relevant order.
-                order = getattr(message, "order", None) or message.new_order  # type: ignore[union-attr]
-                self.logEvent(EventType(message.type()), order.to_payload_tuple())
+                # OrderReplacedMsg carries .old_order/.new_order; accepted/executed/
+                # cancelled carry .order.  OrderRejectedMsg carries neither — only
+                # order_id and reason — so guard both accesses and skip logging when
+                # no order object is present.
+                order = getattr(message, "order", None) or getattr(
+                    message, "new_order", None
+                )
+                if order is not None:
+                    self.logEvent(EventType(message.type()), order.to_payload_tuple())
         else:
             super().send_message(recipient_id, message)
 
