@@ -490,10 +490,16 @@ def _extract_equity_curve(agent: TradingAgent) -> EquityCurve | None:
         if len(entry) < 3 or entry[1] != "FILL_PNL":
             continue
         data = entry[2]
-        if not isinstance(data, dict):
+        # InMemorySink reconstructs FILL_PNL payloads as tuples
+        # (nav, peak_nav, symbol) per the PayloadSchema; the legacy path
+        # may surface a dict.  Handle both.
+        if isinstance(data, dict):
+            nav = data.get("nav")
+            peak = data.get("peak_nav")
+        elif isinstance(data, (tuple, list)) and len(data) >= 2:
+            nav, peak = data[0], data[1]
+        else:
             continue
-        nav = data.get("nav")
-        peak = data.get("peak_nav")
         if nav is None or peak is None:
             continue
         fill_events.append((int(entry[0]), int(nav), int(peak)))

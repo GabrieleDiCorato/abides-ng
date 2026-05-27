@@ -108,6 +108,19 @@ reference.
 
 ### Fixed
 
+- **`_extract_equity_curve` silent data loss** — `InMemorySink._reconstruct_payload()`
+  returns positional tuples (not dicts) for multi-field schemas. The equity-curve
+  extractor in `runner.py` now handles both tuple/list payloads (current format) and
+  dict payloads (legacy), so `AgentData.equity_curve` and derived Sharpe ratios are
+  no longer `None` for every agent.
+- **VPIN cell in demo notebook** — `compute_vpin()` returns a scalar `float | None`,
+  not a `(values, times)` tuple. The demo notebook VPIN cell now converts
+  `TradeAttribution` objects to the expected `(price_cents, qty, time_ns)` tuples,
+  calls `compute_vpin` correctly, and builds the per-bucket time-series manually.
+- **Agent dashboard Sharpe box-plot** — replaced deprecated `labels=` keyword with
+  `tick_labels=` (matplotlib ≥ 3.9) and added guards for the case where all agents
+  have fewer than 31 fills (Sharpe undefined).
+
 - **Unknown-symbol orders** — `ExchangeAgent` now emits `OrderRejectedMsg(UNKNOWN_SYMBOL)`
   on every order-lifecycle path (limit, market, cancel, partial-cancel, modify, replace,
   stop) instead of dropping silently.
