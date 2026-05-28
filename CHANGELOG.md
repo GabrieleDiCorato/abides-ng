@@ -31,6 +31,20 @@ reference.
   key-value pairs, the internal `for fill_price, qty, fill_time in fills:` raised
   `ValueError: too many values to unpack (expected 3)`. Fixed by converting trades to
   tuples before the call and storing the scalar `float | None` return value.
+- **`OrderBookSnapshotMemorySink.as_book_log2()` allocating numpy arrays per snapshot** —
+  the sink was calling `np.array(b)` and `np.array(a)` for every snapshot entry,
+  producing hundreds of thousands of transient array allocations during `_extract_result`.
+  The generator now yields raw Python lists; callers that need numpy can wrap them
+  locally.
+- **O(N × M_total) equity-curve extraction** — `_extract_equity_curve()` was called once
+  per trading agent, each call invoking `InMemorySink.agent_log()` which scanned all
+  event-type buckets. With 85 agents and hundreds of thousands of events this dominated
+  the post-simulation extraction phase. Replaced with a single O(M_fillpnl) pass over
+  the `FILL_PNL` bucket via `InMemorySink.events_of_type()`.
+- **`compute_resilience` O(n²) worst case** — the inner recovery-search loop was a
+  Python `for` loop over remaining spread observations. In a one-sided market where
+  shocks never recover, this degraded to O(n²). Replaced with `np.nonzero()` for an
+  O(n) C-speed scan.
 
 ### Added
 
