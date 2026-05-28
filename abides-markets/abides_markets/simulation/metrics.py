@@ -578,15 +578,16 @@ def compute_resilience(l1: L1Snapshots, *, window_frac: float = 0.1) -> float | 
         if spreads_arr[i] > threshold_shock:
             threshold_recovery = roll_mean[i] + roll_std[i]
             shock_time = times_arr[i]
-            # Find recovery.
-            recovered = False
-            for j in range(i + 1, n):
-                if spreads_arr[j] <= threshold_recovery:
-                    recovery_times.append(float(times_arr[j] - shock_time))
-                    recovered = True
-                    i = j + 1
-                    break
-            if not recovered:
+            # Find recovery using a vectorised C-speed search instead of a
+            # Python loop.  np.nonzero on a boolean array is O(n) in C,
+            # avoiding the O(n²) worst case when shocks do not recover.
+            tail = spreads_arr[i + 1 :]
+            hits = np.nonzero(tail <= threshold_recovery)[0]
+            if hits.size > 0:
+                j = i + 1 + int(hits[0])
+                recovery_times.append(float(times_arr[j] - shock_time))
+                i = j + 1
+            else:
                 i += 1
         else:
             i += 1
