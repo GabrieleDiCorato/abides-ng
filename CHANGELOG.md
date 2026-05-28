@@ -12,6 +12,26 @@ reference.
 
 ## [0.1.0] - Unreleased
 
+### Fixed
+
+- **`fill_rate_pct` capped at 100 %** — `compute_rich_metrics` previously counted
+  `ORDER_EXECUTED` log events rather than unique order IDs, causing market and limit
+  orders that sweepN price levels to report `fill_rate_pct = N × 100 %`. Fixed by
+  deriving per-agent executed-order counts from `_order_tracker` (unique `order_id`
+  values with `filled_qty > 0`). The `order_to_trade_ratio` is unaffected: it correctly
+  uses fill-event counts per MiFID II RTS 9 semantics.
+- **`compute_sharpe_ratio` returns `None` for near-zero std** — the exact-zero guard
+  (`std_r == 0.0`) did not catch floating-point near-zero standard deviations produced
+  by sparse equity curves, causing Sharpe values of 200 + for AMMs and other infrequently-
+  trading agents. Added a relative epsilon check: `std_r < 1e-9` or
+  `std_r < |mean_r| × 1e-4` also returns `None`.
+- **`compute_vpin` call in demo notebook** — the notebook passed `list[TradeAttribution]`
+  directly to `compute_vpin`, which expects `Sequence[tuple[int, int, int]]`
+  `(price_cents, quantity, time_ns)`. Because Pydantic v2 models are iterable as
+  key-value pairs, the internal `for fill_price, qty, fill_time in fills:` raised
+  `ValueError: too many values to unpack (expected 3)`. Fixed by converting trades to
+  tuples before the call and storing the scalar `float | None` return value.
+
 ### Added
 
 - **Self-trade prevention (STP)** — `ExchangeConfig.self_trade_prevention` accepts
