@@ -685,14 +685,12 @@ class OrderBookSnapshotMemorySink:
         """Materialize the legacy ``OrderBook.book_log2`` shape.
 
         Returns a tuple of ``{"QuoteTime", "bids", "asks"}`` dicts where
-        ``bids`` and ``asks`` are :class:`numpy.ndarray` instances
-        (matching the historical type).  The returned tuple is a fresh
-        allocation; mutating it does not affect sink state.
+        ``bids`` and ``asks`` are the raw Python sequences stored by the
+        sink (lists of ``(price, quantity)`` tuples).  The returned tuple
+        is a fresh allocation; mutating it does not affect sink state.
         """
-        import numpy as np
-
         return tuple(
-            {"QuoteTime": t, "bids": np.array(b), "asks": np.array(a)}
+            {"QuoteTime": t, "bids": b, "asks": a}
             for t, b, a in zip(self._times, self._bids, self._asks, strict=True)
         )
 

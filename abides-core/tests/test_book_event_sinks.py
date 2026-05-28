@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-import numpy as np
 import pytest
 
 from abides_core.sinks.event_sinks import (
@@ -75,10 +74,9 @@ class TestOrderBookSnapshotMemorySink:
         out = sink.as_book_log2()
         assert len(out) == 2
         assert out[0]["QuoteTime"] == 1000
-        assert isinstance(out[0]["bids"], np.ndarray)
-        assert isinstance(out[0]["asks"], np.ndarray)
-        np.testing.assert_array_equal(out[0]["bids"], np.array([(100, 5)]))
-        np.testing.assert_array_equal(out[1]["asks"], np.array([(102, 4)]))
+        assert list(out[0]["bids"]) == [(100, 5)]
+        assert list(out[0]["asks"]) == [(101, 7)]
+        assert list(out[1]["asks"]) == [(102, 4)]
 
     def test_lifecycle_hooks_noop(self) -> None:
         sink = OrderBookSnapshotMemorySink("ABM", depth=1)
