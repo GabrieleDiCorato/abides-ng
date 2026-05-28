@@ -435,17 +435,25 @@ class InMemorySink:
     def events_of_type(self, event_type: str) -> list[tuple[int, int, Any]]:
         """Return ``(agent_id, sim_time_ns, payload)`` triples for one event type.
 
-        Scans only the bucket for *event_type* — O(M_bucket) — rather than
-        all buckets like :meth:`agent_log`.  Use this when a single event
-        type is needed across many agents to avoid the O(N × M_total) cost
-        of calling :meth:`agent_log` once per agent.
+        Scans only the bucket for ``event_type`` — O(M_bucket) — rather than
+        iterating all buckets as :meth:`agent_log` must.  Use this when you
+        need all events of one type across many agents; calling
+        :meth:`agent_log` once per agent scales as O(N × M_total).
+
+        ``payload`` is the reconstructed payload: a bare scalar for arity-1
+        schemas, a positional tuple of field values for arity ≥ 2, or the
+        original raw value for events routed to the
+        :data:`~abides_core.event_payloads.GENERIC` bucket.
+
+        Events are returned in publication order (monotonically increasing
+        ``seq``).
 
         Arguments:
             event_type: The event-type string key (e.g. ``"FILL_PNL"``).
 
         Returns:
-            A list of ``(agent_id, sim_time_ns, payload)`` triples in
-            publication order.  Empty when the event type has no entries.
+            A new list of ``(agent_id, sim_time_ns, payload)`` triples.
+            Empty if no events of ``event_type`` have been captured.
         """
         bucket = self._cols.get(event_type)
         if bucket is None:
@@ -709,10 +717,14 @@ class OrderBookSnapshotMemorySink:
     def as_book_log2(self) -> tuple[dict[str, Any], ...]:
         """Materialize the legacy ``OrderBook.book_log2`` shape.
 
-        Returns a tuple of ``{"QuoteTime", "bids", "asks"}`` dicts where
-        ``bids`` and ``asks`` are the raw Python sequences stored by the
-        sink (lists of ``(price, quantity)`` tuples).  The returned tuple
-        is a fresh allocation; mutating it does not affect sink state.
+        Returns a tuple of ``{"QuoteTime", "bids", "asks"}`` dicts.
+        ``bids`` and ``asks`` are **plain Python lists** of
+        ``(price_int, qty_int)`` tuples, where prices are in integer cents.
+        The returned tuple is a fresh allocation; mutating it does not affect
+        sink state.
+
+        Callers that need a numpy array can convert locally:
+        ``np.array(entry["bids"])`` yields shape ``(N, 2)``.
         """
         return tuple(
             {"QuoteTime": t, "bids": b, "asks": a}
