@@ -31,7 +31,7 @@ Example — compute all market + agent metrics at once::
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -274,7 +274,10 @@ def compute_sharpe_ratio(curve: EquityCurve | None) -> float | None:
     mean_r = float(np.mean(returns))
     std_r = float(np.std(returns, ddof=1))
 
-    if std_r == 0.0:
+    # Guard exact zero and near-zero std relative to mean: a ratio with
+    # std < |mean| × 1e-4 (or any std < 1e-9) is numerically meaningless
+    # and would produce astronomically large Sharpe values after annualisation.
+    if std_r < 1e-9 or (mean_r != 0.0 and std_r < abs(mean_r) * 1e-4):
         return None
 
     dt = np.diff(np.array(curve.times_ns, dtype=np.int64))
@@ -1354,6 +1357,13 @@ def compute_rich_metrics(
         )
         agent_lifecycles[trk["agent_id"]].append(lc)
 
+    # Count of unique order IDs that received at least one fill, per agent.
+    # Used for fill_rate_pct (order-level, must be ≤ 100 %).  Kept separate
+    # from agent_executions, which counts fill *events* and is used for OTT.
+    agent_filled_orders: Counter[int] = Counter(
+        trk["agent_id"] for trk in _order_tracker.values() if trk["filled_qty"] > 0
+    )
+
     # -- Per-agent fill index from trade attribution -------------------------
     # Each TradeAttribution creates fills for both passive and aggressive agent.
     agent_fills: dict[int, list[tuple[str, int, int, int]]] = defaultdict(list)
@@ -1436,7 +1446,10 @@ def compute_rich_metrics(
         if has_logs:
             n_sub = agent_submissions.get(agent.agent_id, 0)
             n_exec = agent_executions.get(agent.agent_id, 0)
-            fill_rate = compute_order_fill_rate(n_exec, n_sub)
+            # fill_rate_pct is order-level (≤ 100 %): use unique filled orders.
+            # n_exec counts fill events and is correct for OTT.
+            n_exec_orders = agent_filled_orders.get(agent.agent_id, 0)
+            fill_rate = compute_order_fill_rate(n_exec_orders, n_sub)
             ott = n_sub / n_exec if n_exec > 0 else None
 
         # End inventory (all non-CASH holdings)
