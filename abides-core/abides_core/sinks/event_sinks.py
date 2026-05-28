@@ -432,6 +432,31 @@ class InMemorySink:
         out.sort(key=lambda r: r[3])
         return [(t, et, p) for t, et, p, _seq in out]
 
+    def events_of_type(self, event_type: str) -> list[tuple[int, int, Any]]:
+        """Return ``(agent_id, sim_time_ns, payload)`` triples for one event type.
+
+        Scans only the bucket for *event_type* — O(M_bucket) — rather than
+        all buckets like :meth:`agent_log`.  Use this when a single event
+        type is needed across many agents to avoid the O(N × M_total) cost
+        of calling :meth:`agent_log` once per agent.
+
+        Arguments:
+            event_type: The event-type string key (e.g. ``"FILL_PNL"``).
+
+        Returns:
+            A list of ``(agent_id, sim_time_ns, payload)`` triples in
+            publication order.  Empty when the event type has no entries.
+        """
+        bucket = self._cols.get(event_type)
+        if bucket is None:
+            return []
+        aids = bucket["agent_id"]
+        times = bucket["sim_time_ns"]
+        out: list[tuple[int, int, Any]] = []
+        for i, aid in enumerate(aids):
+            out.append((aid, times[i], self._reconstruct_payload(event_type, i)))
+        return out
+
     def to_dataframe(self) -> pd.DataFrame:
         """Return all events as a wide-flat :class:`pandas.DataFrame`.
 

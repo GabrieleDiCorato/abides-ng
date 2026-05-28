@@ -327,8 +327,27 @@ def _extract_result(
         # Collect per-symbol liquidity for execution metrics
         symbol_liquidity = {sym: mkt.liquidity for sym, mkt in markets.items()}
         extract_equity = ResultProfile.EQUITY_CURVE in profile
+
+        # Build per-agent FILL_PNL index once (O(M_fillpnl)) instead of
+        # calling sink.agent_log() once per agent (O(N × M_total)).
+        fill_pnl_by_agent: dict[int, list[tuple[int, int, int]]] | None = None
+        if extract_equity:
+            kernel = getattr(exchange, "kernel", None)
+            event_bus = getattr(kernel, "event_bus", None)
+            _sink = getattr(event_bus, "in_memory_sink", None)
+            if _sink is not None:
+                fill_pnl_by_agent = _build_fill_pnl_index(_sink)
+
         for agent in trading_agents:
-            equity_curve = _extract_equity_curve(agent) if extract_equity else None
+            if extract_equity:
+                if fill_pnl_by_agent is not None:
+                    equity_curve = compute_equity_curve(
+                        fill_pnl_by_agent.get(agent.id, [])
+                    )
+                else:
+                    equity_curve = _extract_equity_curve(agent)
+            else:
+                equity_curve = None
             agent_data.append(
                 _extract_agent_data(
                     agent,
@@ -456,6 +475,38 @@ def _extract_trades(history: list[dict[str, Any]]) -> list[TradeAttribution]:
     """Build a list of :class:`TradeAttribution` from EXEC entries in order book history."""
     exec_entries = [entry for entry in history if entry.get("type") == "EXEC"]
     return compute_trade_attribution(exec_entries)
+
+
+def _build_fill_pnl_index(
+    sink: Any,
+) -> dict[int, list[tuple[int, int, int]]]:
+    """Return per-agent FILL_PNL event lists in a single O(M_fillpnl) pass.
+
+    Uses :meth:`~abides_core.sinks.event_sinks.InMemorySink.events_of_type`
+    to scan only the FILL_PNL bucket instead of all buckets.  Entries with
+    missing or ``None`` nav/peak_nav are silently skipped.
+
+    Arguments:
+        sink: An :class:`~abides_core.sinks.event_sinks.InMemorySink`
+            instance attached to the kernel's event bus.
+
+    Returns:
+        Mapping of ``agent_id`` → sorted list of
+        ``(sim_time_ns, nav_cents, peak_nav_cents)`` triples.
+    """
+    index: dict[int, list[tuple[int, int, int]]] = {}
+    for aid, t_ns, payload in sink.events_of_type("FILL_PNL"):
+        if isinstance(payload, dict):
+            nav = payload.get("nav")
+            peak = payload.get("peak_nav")
+        elif isinstance(payload, (tuple, list)) and len(payload) >= 2:
+            nav, peak = payload[0], payload[1]
+        else:
+            continue
+        if nav is None or peak is None:
+            continue
+        index.setdefault(aid, []).append((int(t_ns), int(nav), int(peak)))
+    return index
 
 
 def _extract_equity_curve(agent: TradingAgent) -> EquityCurve | None:
